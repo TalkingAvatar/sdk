@@ -1,6 +1,6 @@
 {
   "name": "@talkingavatar/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Realistic Avatars SDK by Talking Avatar: photorealistic talking avatars for voice agents, streamed to your page in real time. Node.js server client and browser view. Paid service, $0.02 per minute.",
   "license": "MIT",
   "author": "Talking Avatar (https://talking-avatar.dev)",

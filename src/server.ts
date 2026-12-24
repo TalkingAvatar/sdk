@@ -16,6 +16,7 @@ export * from "./agentLinks";
 
 export const DEFAULT_API_URL = "wss://api.talking-avatar.dev";
 const REQUEST_TIMEOUT_MS = 15000;
+const START_TIMEOUT_MS = 30000;
 const PIECE_BYTES = 256 * 1024; // audio is sent in pieces; the API takes messages up to 1 MB
 const OPEN = 1;
 
@@ -28,6 +29,11 @@ export interface LiveAvatarOptions {
   avatar: string;
   /** Your TTS audio's sample rate (PCM16 mono). Default 24000. */
   sampleRate?: SampleRate;
+  /**
+   * How long start() waits for the avatar to go live, in ms. Default 30000. Then it closes the connection (billing only
+   * starts once the avatar is live) and rejects with a LiveAvatarError, code 0.
+   */
+  timeoutMs?: number;
   /**
    * Publish into your LiveKit room instead of streaming directly: your LiveKit URL and a token you mint for the
    * avatar's participant (publish only). We never see your LiveKit secrets. The video track is named "avatar".
@@ -59,7 +65,7 @@ export interface LiveAvatarEvents {
 
 /**
  * Why a session failed or ended: `code` is the WebSocket close code (4001 key, 4002 out of credits or over the monthly
- * spending limit, 4003 3-hour limit).
+ * spending limit, 4003 3-hour limit), or 0 when start() timed out.
  */
 export class LiveAvatarError extends Error {
   constructor(readonly code: number, message: string) {
@@ -110,10 +116,16 @@ export class LiveAvatar {
     const avatar = new LiveAvatar(options);
     return new Promise((resolve, reject) => {
       let error: string | null = null;
+      const timeoutMs = options.timeoutMs ?? START_TIMEOUT_MS;
+      const timer = setTimeout(() => {
+        reject(new LiveAvatarError(0, `the avatar didn't start within ${timeoutMs / 1000} s`));
+        avatar.close(); // so it never goes live, and bills, after we gave up
+      }, timeoutMs);
       avatar.ws.addEventListener("message", (event) => {
         if (typeof event.data !== "string") return;
         const msg = JSON.parse(event.data);
         if (msg.type === "ready" && !avatar.width) {
+          clearTimeout(timer);
           avatar.width = msg.width;
           avatar.height = msg.height;
           resolve(avatar);
@@ -122,6 +134,7 @@ export class LiveAvatar {
         }
       });
       avatar.ws.addEventListener("close", (event) => {
+        clearTimeout(timer);
         if (!avatar.width) reject(new LiveAvatarError(event.code, error ?? (CLOSE_REASONS[event.code] || `connection closed (${event.code})`)));
       });
     });

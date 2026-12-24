@@ -170,6 +170,7 @@ session ended:
 | `4001` | Invalid or missing API key |
 | `4002` | Out of credits (below a minute's worth at the start, or used up during the session), or your monthly spending limit is reached: add credits, turn on auto top-up, or raise the limit |
 | `4003` | The session reached its 3-hour limit |
+| `0` | `start` only: the avatar wasn't live within `timeoutMs` (default 30 s). The connection is closed, so nothing keeps running. |
 
 ## Voice agent links
 
@@ -209,6 +210,7 @@ Resolves with a `LiveAvatar` once the avatar is live.
 | `apiKey` | `string` | required | Your `tav_…` key. Keep it on your server. |
 | `avatar` | `string` | required | An avatar ID, from the dashboard's Quickstart. |
 | `sampleRate` | `8000 \| 12000 \| 16000 \| 24000 \| 48000` | `24000` | Your TTS audio's sample rate (PCM16 mono). |
+| `timeoutMs` | `number` | `30000` | How long to wait for the avatar to go live. Then `start` closes the connection (billing only starts once the avatar is live) and rejects with code `0`. |
 | `livekit` | `{ url, token, publishAudio?, audioTrackName? }` | | Join your LiveKit room instead of streaming to `LiveAvatarView`. With `publishAudio: false` you play the voice yourself and pass `playAtMs` to `pushAudio`. |
 | `WebSocket` | class | global `WebSocket` | For Node.js 18 and 20: `import WebSocket from "ws"`. |
 

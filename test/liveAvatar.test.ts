@@ -83,6 +83,13 @@ test("start: rejects with the API's reason and close code", async () => {
   await assert.rejects(pending, (error: LiveAvatarError) => error.code === 4002 && /insufficient balance/.test(error.message));
 });
 
+test("start: gives up after timeoutMs and closes the connection", async () => {
+  const pending = LiveAvatar.start({ apiKey: "tav_test", avatar: "ava4", WebSocket, timeoutMs: 20 });
+  const ws = FakeSocket.last; // never replies
+  await assert.rejects(pending, (error: LiveAvatarError) => error.code === 0 && /within 0.02 s/.test(error.message));
+  assert.equal(ws.readyState, 3);
+});
+
 test("pushAudio: 12-byte header, rejoins split samples, splits big chunks", async () => {
   const { avatar, ws } = await started();
   avatar.pushAudio(new Uint8Array([1, 2, 3])); // one sample and a half

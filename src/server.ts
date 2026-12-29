@@ -30,6 +30,19 @@ export interface LiveAvatarOptions {
   /** Your TTS audio's sample rate (PCM16 mono). Default 24000. */
   sampleRate?: SampleRate;
   /**
+   * The avatar model: "realx-1.0", realX 1.0 (1280x720), our latest and most expressive duplex model (it listens and
+   * reacts while the user talks; every stock avatar and your custom realX avatars). Pass it: left out, the session
+   * runs on the older model (832x468), kept for existing integrations.
+   */
+  model?: "realx-1.0";
+  /** How much expression the avatar shows, from 0 to 1. Default 0.5. Only with model "realx-1.0". */
+  expressivity?: number;
+  /**
+   * The video's shape: "landscape" (1280x720, the default) or "portrait" (404x720, upright: the middle of the
+   * landscape video, over the avatar). Only with model "realx-1.0". width and height say what it streams.
+   */
+  orientation?: "landscape" | "portrait";
+  /**
    * How long start() waits for the avatar to go live, in ms. Default 30000. Then it closes the connection (billing only
    * starts once the avatar is live) and rejects with a LiveAvatarError, code 0.
    */
@@ -92,8 +105,25 @@ export type WebSocketClass = new (url: string) => Socket;
 
 type Pending = { resolve: (msg: Record<string, unknown>) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
 
+const USER_AUDIO = 0x80000000; // sample rate + this: the user's voice (pushUserAudio)
+
+/** PCM16 as given (base64, bytes or samples) -> whole samples' bytes, after carry (a byte split off last time); the byte
+ * split off this time. */
+function pcmBytes(pcm: Int16Array | Uint8Array | ArrayBuffer | string, carry: number | null): [Uint8Array, number | null] {
+  let bytes = typeof pcm === "string" ? Uint8Array.from(atob(pcm), (c) => c.charCodeAt(0))
+    : pcm instanceof ArrayBuffer ? new Uint8Array(pcm)
+      : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  if (carry !== null) {
+    const joined = new Uint8Array(bytes.length + 1);
+    joined[0] = carry;
+    joined.set(bytes, 1);
+    bytes = joined;
+  }
+  return bytes.length % 2 ? [bytes.subarray(0, -1), bytes[bytes.length - 1]] : [bytes, null];
+}
+
 export class LiveAvatar {
-  /** Video size in pixels (all avatars are 832 wide, ~16:9). */
+  /** Video size in pixels (realX 1.0: 1280x720, portrait 404x720; the older model: 832x468). */
   width = 0;
   height = 0;
   /** "direct" (WebRTC to your page) or "livekit". */
@@ -102,13 +132,17 @@ export class LiveAvatar {
   readonly playsVoice: boolean;
   /** True once the session ended. */
   closed = false;
+  /** The server takes your user's voice (realX 1.0): see pushUserAudio. */
+  listens = false;
 
   private readonly ws: Socket;
   private readonly sampleRate: number;
   private readonly pending = new Map<string, Pending>();
   private readonly clearing: ((playedMs: number | null) => void)[] = [];
   private readonly listeners = new Map<keyof LiveAvatarEvents, Set<(...args: never[]) => void>>();
+  private readonly realx: boolean;
   private carry: number | null = null; // a PCM16 byte split from its pair at the end of the last chunk
+  private userCarry: number | null = null; // the same for pushUserAudio
   private nextId = 0;
 
   /** Opens a session and resolves once the avatar is live (rejects with a LiveAvatarError if it can't start). */
@@ -128,6 +162,7 @@ export class LiveAvatar {
           clearTimeout(timer);
           avatar.width = msg.width;
           avatar.height = msg.height;
+          avatar.listens = msg.listen === true;
           resolve(avatar);
         } else if (msg.type === "error" && !avatar.width) {
           error = String(msg.message);
@@ -142,9 +177,26 @@ export class LiveAvatar {
 
   private constructor(options: LiveAvatarOptions) {
     if (!options.apiKey) throw new LiveAvatarError(4001, "apiKey is required");
+    const { model, expressivity, orientation } = options;
+    if (model !== undefined && model !== "realx-1.0") {
+      throw new Error(`talking-avatar: unknown model "${model}": use "realx-1.0"`);
+    }
+    if (expressivity !== undefined) {
+      if (model !== "realx-1.0") throw new Error('talking-avatar: expressivity needs model "realx-1.0"');
+      if (typeof expressivity !== "number" || !(expressivity >= 0 && expressivity <= 1)) {
+        throw new Error("talking-avatar: expressivity must be a number from 0 to 1");
+      }
+    }
+    if (orientation !== undefined) {
+      if (model !== "realx-1.0") throw new Error('talking-avatar: orientation needs model "realx-1.0"');
+      if (orientation !== "landscape" && orientation !== "portrait") {
+        throw new Error('talking-avatar: orientation must be "landscape" or "portrait"');
+      }
+    }
     const Ws = options.WebSocket ?? (globalThis as { WebSocket?: WebSocketClass }).WebSocket;
     if (!Ws) throw new Error("talking-avatar: no WebSocket in this runtime (Node < 22): pass `WebSocket` from the ws package");
     this.sampleRate = options.sampleRate ?? 24000;
+    this.realx = model === "realx-1.0";
     this.output = options.livekit ? "livekit" : "direct";
     this.playsVoice = !options.livekit || options.livekit.publishAudio !== false;
 
@@ -154,6 +206,9 @@ export class LiveAvatar {
       avatar: options.avatar,
       sampleRate: this.sampleRate,
     };
+    if (model !== undefined) start.model = model;
+    if (expressivity !== undefined) start.expressivity = expressivity;
+    if (orientation !== undefined) start.orientation = orientation;
     if (options.livekit) {
       Object.assign(start, { livekitUrl: options.livekit.url, token: options.livekit.token });
       if (this.playsVoice) start.audio = { publish: true, trackName: options.livekit.audioTrackName ?? "avatar-audio" };
@@ -179,27 +234,33 @@ export class LiveAvatar {
    */
   pushAudio(pcm: Int16Array | Uint8Array | ArrayBuffer | string, options: { sampleRate?: SampleRate; playAtMs?: number } = {}): void {
     if (this.ws.readyState !== OPEN || !this.width) return; // ended (see the close event) or not started yet
-    let bytes = typeof pcm === "string" ? Uint8Array.from(atob(pcm), (c) => c.charCodeAt(0))
-      : pcm instanceof ArrayBuffer ? new Uint8Array(pcm)
-        : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-    if (this.carry !== null) {
-      const joined = new Uint8Array(bytes.length + 1);
-      joined[0] = this.carry;
-      joined.set(bytes, 1);
-      bytes = joined;
-      this.carry = null;
-    }
-    if (bytes.length % 2) {
-      this.carry = bytes[bytes.length - 1];
-      bytes = bytes.subarray(0, -1);
-    }
-    const rate = options.sampleRate ?? this.sampleRate;
+    let bytes: Uint8Array;
+    [bytes, this.carry] = pcmBytes(pcm, this.carry);
+    this.sendPcm(bytes, options.sampleRate ?? this.sampleRate, 0, options.playAtMs);
+  }
+
+  /**
+   * realX 1.0 only, optional: your user's voice (their microphone, echo-cancelled), PCM16 mono in the same forms as
+   * pushAudio, sent as you capture it. The avatar listens and reacts with natural expressions while they talk, for a
+   * fully interactive conversation; without it, it still listens calmly. Never played, never stored: it's only held in
+   * memory to animate the avatar in real time. Throws without model "realx-1.0".
+   */
+  pushUserAudio(pcm: Int16Array | Uint8Array | ArrayBuffer | string, options: { sampleRate?: SampleRate } = {}): void {
+    if (!this.realx) throw new Error('talking-avatar: pushUserAudio needs model "realx-1.0"');
+    if (this.ws.readyState !== OPEN || !this.listens) return; // ended, not started yet, or a server that doesn't listen
+    let bytes: Uint8Array;
+    [bytes, this.userCarry] = pcmBytes(pcm, this.userCarry);
+    this.sendPcm(bytes, options.sampleRate ?? this.sampleRate, USER_AUDIO);
+  }
+
+  /** PCM16 bytes -> binary messages: <float64 play time (0: now)><uint32 sample rate + flag> + samples. */
+  private sendPcm(bytes: Uint8Array, rate: number, flag: number, playAtMs?: number): void {
     for (let at = 0; at < bytes.length; at += PIECE_BYTES) {
       const piece = bytes.subarray(at, at + PIECE_BYTES);
       const message = new Uint8Array(12 + piece.length);
       const header = new DataView(message.buffer);
-      header.setFloat64(0, options.playAtMs ? options.playAtMs + (at / 2 / rate) * 1000 : 0, true);
-      header.setUint32(8, rate, true);
+      header.setFloat64(0, playAtMs ? playAtMs + (at / 2 / rate) * 1000 : 0, true);
+      header.setUint32(8, rate + flag, true);
       message.set(piece, 12);
       this.ws.send(message);
     }

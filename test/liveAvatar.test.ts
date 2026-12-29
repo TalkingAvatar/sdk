@@ -47,7 +47,7 @@ const WebSocket = FakeSocket as unknown as WebSocketClass;
 async function started(options: Partial<Parameters<typeof LiveAvatar.start>[0]> = {}) {
   const pending = LiveAvatar.start({ apiKey: "tav_test", avatar: "ava4", WebSocket, ...options });
   const ws = FakeSocket.last;
-  ws.onText = (msg) => msg.type === "start" && ws.reply({ type: "ready", width: 832, height: 468, audio: true });
+  ws.onText = (msg) => msg.type === "start" && ws.reply({ type: "ready", width: 1280, height: 720, audio: true });
   return { avatar: await pending, ws };
 }
 
@@ -55,8 +55,8 @@ test("start: direct output by default, resolves on ready with the video size", a
   const { avatar, ws } = await started();
   assert.equal(ws.url, "wss://api.talking-avatar.dev");
   assert.deepEqual(ws.json()[0], { type: "start", apiKey: "tav_test", avatar: "ava4", sampleRate: 24000, output: "direct" });
-  assert.equal(avatar.width, 832);
-  assert.equal(avatar.height, 468);
+  assert.equal(avatar.width, 1280);
+  assert.equal(avatar.height, 720);
   assert.equal(avatar.playsVoice, true);
 });
 
@@ -71,6 +71,28 @@ test("start: livekit publishes the voice unless told not to", async () => {
   assert.equal(ws2.json()[0].audio, undefined);
   assert.equal(avatar.playsVoice, false);
   assert.equal(await avatar.clear(), null); // nothing to wait for: we don't play the voice
+});
+
+test("start: model, expressivity and orientation are sent only when given, and checked first", async () => {
+  const { ws } = await started({ model: "realx-1.0", expressivity: 0.8, orientation: "portrait" });
+  assert.equal(ws.json()[0].model, "realx-1.0");
+  assert.equal(ws.json()[0].expressivity, 0.8);
+  assert.equal(ws.json()[0].orientation, "portrait");
+  const { ws: ws2 } = await started({ model: "realx-1.0" });
+  assert.equal(ws2.json()[0].model, "realx-1.0");
+  assert.equal("expressivity" in ws2.json()[0], false);
+  assert.equal("orientation" in ws2.json()[0], false);
+  const { ws: ws3 } = await started();
+  assert.equal("model" in ws3.json()[0], false);
+
+  const start = (options: object) => () => LiveAvatar.start({ apiKey: "tav_test", avatar: "ava4", WebSocket, ...options });
+  assert.throws(start({ model: "realx-2" }), /unknown model "realx-2"/);
+  assert.throws(start({ expressivity: 0.5 }), /expressivity needs model "realx-1.0"/);
+  assert.throws(start({ orientation: "portrait" }), /orientation needs model "realx-1.0"/);
+  assert.throws(start({ model: "realx-1.0", orientation: "square" }), /orientation must be "landscape" or "portrait"/);
+  for (const expressivity of [-0.1, 1.5, NaN, Infinity, "0.5"]) {
+    assert.throws(start({ model: "realx-1.0", expressivity }), /expressivity must be a number from 0 to 1/);
+  }
 });
 
 test("start: rejects with the API's reason and close code", async () => {
@@ -112,6 +134,29 @@ test("pushAudio: 12-byte header, rejoins split samples, splits big chunks", asyn
   assert.ok(pieces.length >= 2 && pieces.every((m) => m.length <= 12 + 256 * 1024));
   assert.equal(pieces.reduce((n, m) => n + m.length - 12, 0), 24000 * 10 * 2); // the held byte went first, one is held again
   assert.equal(header(pieces[1]).getFloat64(0, true), 1_000_000 + (256 * 1024) / 2 / 24000 * 1000); // later piece, later time
+});
+
+test("pushUserAudio: realX 1.0 only, flagged, and only to a server that listens", async () => {
+  const standard = await started();
+  assert.throws(() => standard.avatar.pushUserAudio(new Int16Array(4)), /needs model "realx-1.0"/);
+  const deaf = await started({ model: "realx-1.0" }); // its ready doesn't say listen
+  deaf.avatar.pushUserAudio(new Int16Array(4));
+  assert.equal(deaf.ws.binary().length, 0);
+  const pending = LiveAvatar.start({ apiKey: "tav_test", avatar: "ava4", model: "realx-1.0", WebSocket });
+  const ws = FakeSocket.last;
+  ws.onText = (msg) => msg.type === "start" && ws.reply({ type: "ready", width: 1280, height: 720, audio: true, listen: true });
+  const avatar = await pending;
+  assert.equal(avatar.listens, true);
+  avatar.pushUserAudio(new Uint8Array([1, 2, 3]), { sampleRate: 16000 }); // a split sample waits for its pair
+  avatar.pushUserAudio(new Uint8Array([4]), { sampleRate: 16000 });
+  avatar.pushAudio(new Uint8Array([9])); // the voice keeps its own split byte
+  const [first, second] = ws.binary();
+  const header = (m: Uint8Array) => new DataView(m.buffer, m.byteOffset);
+  assert.equal(header(first).getUint32(8, true), 16000 + 0x80000000);
+  assert.equal(header(first).getFloat64(0, true), 0);
+  assert.deepEqual([...first.subarray(12)], [1, 2]);
+  assert.deepEqual([...second.subarray(12)], [3, 4]);
+  assert.equal(ws.binary().length, 2);
 });
 
 test("clear resolves with playedMs; events are emitted", async () => {

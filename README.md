@@ -83,6 +83,7 @@ const avatar = await LiveAvatar.start({
   apiKey: process.env.TALKING_AVATAR_API_KEY, // tav_…
   avatar: "your-avatar-id",                    // from the dashboard's Quickstart
   sampleRate: 24000,                           // your TTS audio's sample rate
+  model: "realx-1.0",                          // realX 1.0: 1280x720, our latest model
 });
 
 // One route for your page. It sets up the video connection; any number of viewers.
@@ -133,6 +134,7 @@ publish-only token for it; your LiveKit secrets stay with you.
 const avatar = await LiveAvatar.start({
   apiKey: process.env.TALKING_AVATAR_API_KEY,
   avatar: "your-avatar-id", // from the dashboard's Quickstart
+  model: "realx-1.0",
   livekit: { url: LIVEKIT_URL, token: avatarToken }, // video track "avatar", voice track "avatar-audio"
 });
 tts.on("audio", (pcm) => avatar.pushAudio(pcm));
@@ -149,12 +151,13 @@ Agent on LiveKit Agents in Python? Use our plugin instead of this package:
 Professional and casual avatars are ready to use. The current list, with previews and each avatar's ID, is in the
 [dashboard's Quickstart](https://app.talking-avatar.dev/quickstart).
 
-All avatars stream at 832×468 (16:9), 25 frames per second. `LiveAvatarView` fits the video inside its container
-without cropping.
+Avatars stream on realX 1.0 at 1280×720 (16:9), or 404×720 upright with `orientation: "portrait"`, 25 frames per
+second. `LiveAvatarView` fits the video inside its container without cropping.
 
-**Custom avatars:** your own face or your brand's presenter, $199 per avatar (one time). Request one from the
-[dashboard](https://app.talking-avatar.dev/custom-avatar); we reply with a payment link, then you send a short video and
-voice recording with the signed consent of the person on camera. Sessions cost the usual $0.02 a minute.
+**Custom avatars:** your own face or your brand's presenter, built from one photo in the
+[dashboard](https://app.talking-avatar.dev/avatars) in about 30–45 minutes, on realX 1.0. One-time price from $199 (less
+on a plan; see the [custom avatars guide](https://docs.talking-avatar.dev/realistic-avatars/custom-avatars)). Sessions
+cost the usual $0.02 a minute.
 
 ## Sessions and errors
 
@@ -210,6 +213,9 @@ Resolves with a `LiveAvatar` once the avatar is live.
 | `apiKey` | `string` | required | Your `tav_…` key. Keep it on your server. |
 | `avatar` | `string` | required | An avatar ID, from the dashboard's Quickstart. |
 | `sampleRate` | `8000 \| 12000 \| 16000 \| 24000 \| 48000` | `24000` | Your TTS audio's sample rate (PCM16 mono). |
+| `model` | `"realx-1.0"` | – | Always pass `"realx-1.0"`: realX 1.0, our latest model (every stock avatar and your custom realX avatars). Left out, the session runs on the older model, kept only for existing integrations. |
+| `expressivity` | `number` | `0.5` | How much expression the avatar shows, from 0 to 1. Only with `model: "realx-1.0"`. |
+| `orientation` | `"landscape" \| "portrait"` | `"landscape"` | The video's shape: portrait is 404×720, upright: the middle of the landscape video, over the avatar. Only with `model: "realx-1.0"`. |
 | `timeoutMs` | `number` | `30000` | How long to wait for the avatar to go live. Then `start` closes the connection (billing only starts once the avatar is live) and rejects with code `0`. |
 | `livekit` | `{ url, token, publishAudio?, audioTrackName? }` | | Join your LiveKit room instead of streaming to `LiveAvatarView`. With `publishAudio: false` you play the voice yourself and pass `playAtMs` to `pushAudio`. |
 | `WebSocket` | class | global `WebSocket` | For Node.js 18 and 20: `import WebSocket from "ws"`. |
@@ -217,6 +223,7 @@ Resolves with a `LiveAvatar` once the avatar is live.
 | Member | Description |
 |---|---|
 | `pushAudio(pcm, { sampleRate?, playAtMs? })` | Queue your agent's voice: `Int16Array`, bytes (`Buffer`, `Uint8Array`, `ArrayBuffer`) or base64, in chunks of any size. |
+| `pushUserAudio(pcm, { sampleRate? })` | realX 1.0 only, optional: your user's microphone audio (echo-cancelled), so the avatar listens and reacts with expressions while they talk. Sent once `listens` is true; never played, never stored. |
 | `clear()` | Interrupt. Resolves with how many ms of the interrupted reply were heard. |
 | `handleView(body)` | Your page's route: pass the request body, return the result as JSON. |
 | `on(event, listener)` | `speechStarted`, `speechEnded(playedMs)`, `republished` (recovered from a network drop; the page reconnects by itself), `close(code, reason)`. Returns an unsubscribe function. |

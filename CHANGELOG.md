@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `model` on `LiveAvatar.start`: `"realx-1.0"` picks realX 1.0 (1280×720), our latest model, for every stock avatar and
+  your custom realX avatars. Pass it: left out, the session runs on the older model (832×468) as before, kept only for
+  existing integrations.
+- `expressivity` on `LiveAvatar.start` (with `model: "realx-1.0"` only): how much expression the avatar shows, from 0 to 1
+- `orientation` on `LiveAvatar.start` (with `model: "realx-1.0"` only): `"portrait"` streams upright 404×720 video, the middle of the landscape video
+  (default 0.5). `start` throws if it's out of range, or given without `model: "realx-1.0"`.
+- `pushUserAudio(pcm, { sampleRate })` (realX 1.0 only, optional): your user's microphone audio, so the avatar listens
+  and reacts with expressions while they talk. Sent once the server says it listens (`listens`). Never played, never stored: it's only held in memory to animate the avatar in real time.
+
 ## [0.2.0] - 2026-12-24
 
 ### Added
